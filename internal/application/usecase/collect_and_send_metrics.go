@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"context"
+	"errors"
 
 	appout "github.com/monitoring-mvp/vm-agent/internal/application/port/out"
 	"github.com/monitoring-mvp/vm-agent/internal/domain/entity"
@@ -18,12 +19,18 @@ type CollectAndSendMetricsUseCase struct {
 func (uc *CollectAndSendMetricsUseCase) Execute(ctx context.Context) error {
 	usage, err := uc.Collector.Collect(ctx)
 	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return nil
+		}
 		uc.Logger.Error("failed to collect metrics", "error", err)
 		return err
 	}
 
 	host, err := uc.HostInfo.Get(ctx)
 	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return nil
+		}
 		uc.Logger.Error("failed to get host info", "error", err)
 		return err
 	}
@@ -59,6 +66,9 @@ func (uc *CollectAndSendMetricsUseCase) Execute(ctx context.Context) error {
 	}
 
 	if err := uc.Sender.Send(ctx, snapshot); err != nil {
+		if errors.Is(err, context.Canceled) {
+			return nil
+		}
 		uc.Logger.Error("failed to send metric snapshot", "error", err)
 		return err
 	}

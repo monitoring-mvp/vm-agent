@@ -1,8 +1,8 @@
 # VM Agent
 
-Agente de monitoramento de infraestrutura escrito em Go, estruturado com arquitetura hexagonal. O processo roda dentro da VM monitorada, coleta métricas locais do sistema operacional e envia snapshots para uma camada de saída configurável.
+Agente de monitoramento de infraestrutura escrito em Go, estruturado com arquitetura hexagonal. O processo roda dentro da VM monitorada, coleta métricas locais do sistema operacional e disponibiliza snapshots para consumo externo.
 
-Na fase atual do MVP, o projeto foi preparado para funcionar **sem backend**. Isso permite validar a coleta, a montagem do payload e o ciclo de execução do agente antes da implementação do backend em NestJS.
+Na fase atual do MVP, o projeto foi preparado para funcionar **sem backend separado e sem banco de dados**. O próprio `vm-agent` coleta as métricas e expõe uma API HTTP local para consumo direto pelo frontend.
 
 ---
 
@@ -13,11 +13,12 @@ O agente tem as seguintes responsabilidades:
 - coletar métricas locais da VM
 - montar um snapshot padronizado de monitoramento
 - validar os dados coletados
-- enviar o snapshot para uma ou mais saídas configuradas
+- enviar ou disponibilizar o snapshot para uma ou mais saídas configuradas
 - executar esse fluxo continuamente em intervalo fixo
 
 No MVP atual, as saídas disponíveis são:
 
+- `api`: expõe os snapshots por HTTP para o frontend
 - `stdout`: imprime o JSON no terminal
 - `jsonl`: grava os snapshots em arquivo local para inspeção
 - `http`: já preparado para uso futuro quando o backend existir
@@ -63,7 +64,9 @@ Camada de implementação concreta das portas.
 
 Contém:
 
+- API HTTP local para o frontend
 - coletor com `gopsutil`
+- repositório em memória para snapshots
 - sender HTTP
 - sender para `stdout`
 - sender para `jsonl`
@@ -191,6 +194,11 @@ ENVIRONMENT=development
 AGENT_VERSION=0.1.0
 INTERVAL_SECONDS=5
 
+ENABLE_API_SERVER=true
+API_ADDR=:8080
+API_ALLOWED_ORIGINS=*
+SNAPSHOT_HISTORY_LIMIT=120
+
 ENABLE_STDOUT_SENDER=true
 ENABLE_JSONL_SENDER=true
 JSONL_PATH=./tmp/metrics.jsonl
@@ -206,6 +214,10 @@ AGENT_TOKEN=dev-token
 - `ENVIRONMENT`: ambiente da máquina monitorada
 - `AGENT_VERSION`: versão atual do agente
 - `INTERVAL_SECONDS`: intervalo entre coletas
+- `ENABLE_API_SERVER`: habilita a API HTTP local do agente
+- `API_ADDR`: endereço em que a API escutará, por exemplo `:8080`
+- `API_ALLOWED_ORIGINS`: origens permitidas para CORS, separadas por vírgula ou `*`
+- `SNAPSHOT_HISTORY_LIMIT`: quantidade máxima de snapshots mantidos em memória
 - `ENABLE_STDOUT_SENDER`: imprime snapshot no terminal
 - `ENABLE_JSONL_SENDER`: grava snapshot em arquivo local
 - `JSONL_PATH`: caminho do arquivo `.jsonl`
@@ -227,12 +239,49 @@ Durante a execução, o agente irá:
 
 - coletar métricas da máquina local
 - montar um snapshot
+- manter o histórico recente em memória
+- expor os dados em uma API HTTP local
 - imprimir o snapshot no terminal
 - gravar o snapshot em `./tmp/metrics.jsonl`
 
 ---
 
-## Como validar o funcionamento sem backend
+## Endpoints para o frontend
+
+Com o agente rodando em `API_ADDR=:8080`, os endpoints disponíveis são:
+
+- `GET /healthz`
+- `GET /api/v1/metrics`
+- `GET /api/v1/metrics/latest`
+- `GET /api/v1/metrics/history?limit=20`
+
+Exemplo de retorno de `GET /api/v1/metrics/latest`:
+
+```json
+{
+  "data": {
+    "agentId": "cliente-vm-01",
+    "hostname": "vm-local",
+    "capturedAt": "2026-04-15T12:00:00Z",
+    "cpuUsagePercent": 11.4,
+    "memoryUsedBytes": 2147483648,
+    "memoryTotalBytes": 4294967296,
+    "memoryUsagePercent": 50,
+    "diskUsedBytes": 10737418240,
+    "diskTotalBytes": 21474836480,
+    "diskUsagePercent": 50,
+    "networkRxBytes": 123456,
+    "networkTxBytes": 654321,
+    "uptimeSeconds": 3600
+  }
+}
+```
+
+O parâmetro `limit` é opcional e respeita o valor máximo configurado em `SNAPSHOT_HISTORY_LIMIT`.
+
+---
+
+## Como validar o funcionamento para frontend
 
 ### 1. Rodar o agente
 
@@ -240,22 +289,31 @@ Durante a execução, o agente irá:
 go run ./cmd/agent
 ```
 
-### 2. Verificar a saída no terminal
+### 2. Consultar a API local
 
-Você verá os snapshots em JSON sendo impressos.
+```bash
+curl http://localhost:8080/api/v1/metrics/latest
+```
 
-### 3. Verificar o arquivo local
+### 3. Consultar histórico
+
+```bash
+curl "http://localhost:8080/api/v1/metrics/history?limit=5"
+```
+
+### 4. Verificar o arquivo local opcional
 
 ```bash
 tail -f ./tmp/metrics.jsonl
 ```
 
-Esse arquivo será a evidência de que:
+Com isso, você valida que:
 
 - o scheduler está funcionando
 - a coleta está funcionando
 - a montagem do snapshot está correta
-- o sender local está funcionando
+- a API local está respondendo para o frontend
+- os senders locais continuam disponíveis para debug
 
 ---
 
@@ -341,7 +399,7 @@ Esse teste é importante antes de configurar `systemd`.
 
 ## Fluxo futuro com backend
 
-Quando o backend NestJS estiver pronto, o agente passará a enviar os snapshots por HTTP.
+Quando o backend NestJS estiver pronto, o agente poderá continuar expondo a API local para o frontend e também enviar os snapshots por HTTP.
 
 Nesse momento, basta alterar o `.env`:
 
@@ -353,7 +411,7 @@ BACKEND_URL=http://localhost:3000/monitoring/metrics
 AGENT_TOKEN=dev-token
 ```
 
-Com isso, o agente continuará permitindo inspeção local ao mesmo tempo em que enviará os dados ao backend.
+Com isso, o agente continuará permitindo inspeção local, API local para frontend e envio ao backend.
 
 ---
 
@@ -428,7 +486,7 @@ go build -o vm-agent ./cmd/agent
 
 ## Próximos passos do projeto
 
-1. validar o agente localmente sem backend
+1. validar a integração direta entre agente e frontend
 2. validar o binário compilado
 3. instalar em uma VM de laboratório
 4. criar o endpoint de registro da máquina no backend NestJS
@@ -446,7 +504,9 @@ Neste estágio, o projeto já permite validar o núcleo do agente:
 - coleta real da máquina
 - execução contínua
 - serialização do snapshot
+- API local pronta para frontend
+- histórico em memória para leitura imediata
 - persistência local para inspeção
 - preparação para integração HTTP futura
 
-Isso permite evoluir o backend de forma desacoplada, sem bloquear o desenvolvimento do agente.
+Isso permite evoluir o frontend e o backend de forma desacoplada, sem bloquear a entrega do MVP.

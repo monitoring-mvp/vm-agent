@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/monitoring-mvp/vm-agent/internal/adapter/in/httpapi"
 	"github.com/monitoring-mvp/vm-agent/internal/adapter/in/scheduler"
 	adapterclock "github.com/monitoring-mvp/vm-agent/internal/adapter/out/clock"
 	"github.com/monitoring-mvp/vm-agent/internal/adapter/out/collector"
@@ -12,16 +13,43 @@ import (
 	"github.com/monitoring-mvp/vm-agent/internal/adapter/out/host"
 	"github.com/monitoring-mvp/vm-agent/internal/adapter/out/logger"
 	"github.com/monitoring-mvp/vm-agent/internal/adapter/out/sender"
+	"github.com/monitoring-mvp/vm-agent/internal/adapter/out/store"
 	appout "github.com/monitoring-mvp/vm-agent/internal/application/port/out"
 	"github.com/monitoring-mvp/vm-agent/internal/application/usecase"
 )
 
 type Application struct {
-	runner *scheduler.TickerRunner
+	runner    *scheduler.TickerRunner
+	apiServer *httpapi.Server
 }
 
 func (a *Application) Run(ctx context.Context) error {
-	return a.runner.Run(ctx)
+	if a.apiServer == nil {
+		return a.runner.Run(ctx)
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	errCh := make(chan error, 2)
+
+	go func() {
+		errCh <- a.apiServer.Run(ctx)
+	}()
+
+	go func() {
+		errCh <- a.runner.Run(ctx)
+	}()
+
+	var firstErr error
+	for i := 0; i < 2; i++ {
+		if err := <-errCh; err != nil && firstErr == nil {
+			firstErr = err
+			cancel()
+		}
+	}
+
+	return firstErr
 }
 
 func BuildApplication() (*Application, error) {
@@ -36,6 +64,21 @@ func BuildApplication() (*Application, error) {
 	hostInfo := host.NewOSHostInfoProvider(cfg.AgentID, cfg.Environment, cfg.AgentVersion)
 
 	var senders []appout.MetricSender
+	var apiServer *httpapi.Server
+
+	if cfg.EnableAPIServer {
+		snapshotRepository := store.NewInMemoryMetricSnapshotRepository(cfg.SnapshotHistoryLimit)
+		senders = append(senders, sender.NewMemoryMetricSender(snapshotRepository))
+		apiServer = httpapi.NewServer(
+			cfg.APIAddr,
+			snapshotRepository,
+			log,
+			cfg.APIAllowedOrigins,
+			minInt(20, cfg.SnapshotHistoryLimit),
+			cfg.SnapshotHistoryLimit,
+		)
+	}
+
 	if cfg.EnableStdout {
 		senders = append(senders, sender.NewStdoutMetricSender())
 	}
@@ -61,5 +104,15 @@ func BuildApplication() (*Application, error) {
 	}
 
 	runner := scheduler.NewTickerRunner(time.Duration(cfg.IntervalSeconds)*time.Second, uc, log)
-	return &Application{runner: runner}, nil
+	return &Application{
+		runner:    runner,
+		apiServer: apiServer,
+	}, nil
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
 }
