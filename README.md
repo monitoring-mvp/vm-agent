@@ -254,6 +254,8 @@ Com o agente rodando em `API_ADDR=:8080`, os endpoints disponíveis são:
 - `GET /api/v1/metrics`
 - `GET /api/v1/metrics/latest`
 - `GET /api/v1/metrics/history?limit=20`
+- `GET /swagger/`
+- `GET /swagger/openapi.json`
 
 Exemplo de retorno de `GET /api/v1/metrics/latest`:
 
@@ -301,7 +303,19 @@ curl http://localhost:8080/api/v1/metrics/latest
 curl "http://localhost:8080/api/v1/metrics/history?limit=5"
 ```
 
-### 4. Verificar o arquivo local opcional
+### 4. Abrir a documentação Swagger
+
+```bash
+xdg-open http://localhost:8080/swagger/
+```
+
+Se preferir consumir o contrato diretamente:
+
+```bash
+curl http://localhost:8080/swagger/openapi.json
+```
+
+### 5. Verificar o arquivo local opcional
 
 ```bash
 tail -f ./tmp/metrics.jsonl
@@ -313,6 +327,7 @@ Com isso, você valida que:
 - a coleta está funcionando
 - a montagem do snapshot está correta
 - a API local está respondendo para o frontend
+- a documentação Swagger/OpenAPI está acessível
 - os senders locais continuam disponíveis para debug
 
 ---

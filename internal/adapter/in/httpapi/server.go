@@ -95,6 +95,9 @@ func NewServer(
 	mux.HandleFunc("/api/v1/metrics", s.wrap([]string{http.MethodGet}, s.handleOverview))
 	mux.HandleFunc("/api/v1/metrics/latest", s.wrap([]string{http.MethodGet}, s.handleLatest))
 	mux.HandleFunc("/api/v1/metrics/history", s.wrap([]string{http.MethodGet}, s.handleHistory))
+	mux.HandleFunc("/swagger", s.wrap([]string{http.MethodGet}, s.handleSwaggerRedirect))
+	mux.HandleFunc("/swagger/", s.wrap([]string{http.MethodGet}, s.handleSwaggerUI))
+	mux.HandleFunc("/swagger/openapi.json", s.wrap([]string{http.MethodGet}, s.handleOpenAPI))
 
 	s.server = &http.Server{
 		Addr:              addr,
