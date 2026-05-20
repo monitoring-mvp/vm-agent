@@ -2,7 +2,7 @@
 
 Agente de monitoramento de infraestrutura escrito em Go, estruturado com arquitetura hexagonal. O processo roda dentro da VM monitorada, coleta métricas locais do sistema operacional e disponibiliza snapshots para consumo externo.
 
-Na fase atual do MVP, o projeto foi preparado para funcionar **sem backend separado e sem banco de dados**. O próprio `vm-agent` coleta as métricas e expõe uma API HTTP local para consumo direto pelo frontend.
+Na fase atual do MVP, o projeto foi preparado para funcionar **sem backend centralizado**, mantendo o próprio `vm-agent` como dono da API HTTP/WebSocket local para consumo direto pelo frontend. O histórico recente pode ser persistido em PostgreSQL local para sobreviver a reinicializações do agente.
 
 ---
 
@@ -66,7 +66,8 @@ Contém:
 
 - API HTTP local para o frontend
 - coletor com `gopsutil`
-- repositório em memória para snapshots
+- repositório local para snapshots e logs
+- persistência PostgreSQL local opcional
 - sender HTTP
 - sender para `stdout`
 - sender para `jsonl`
@@ -106,6 +107,7 @@ vm-agent/
 - Go
 - `gopsutil` para coleta de métricas do sistema
 - `godotenv` para carregamento do arquivo `.env`
+- PostgreSQL 16 para persistência local opcional
 
 ---
 
@@ -194,6 +196,10 @@ ENVIRONMENT=development
 AGENT_VERSION=0.1.0
 INTERVAL_SECONDS=5
 
+ENABLE_POSTGRES_STORE=true
+POSTGRES_URL=postgres://vm_agent:vm_agent@127.0.0.1:5432/vm_agent?sslmode=disable
+POSTGRES_RETENTION_DAYS=14
+
 ENABLE_API_SERVER=true
 API_ADDR=:8080
 API_ALLOWED_ORIGINS=*
@@ -214,10 +220,13 @@ AGENT_TOKEN=dev-token
 - `ENVIRONMENT`: ambiente da máquina monitorada
 - `AGENT_VERSION`: versão atual do agente
 - `INTERVAL_SECONDS`: intervalo entre coletas
+- `ENABLE_POSTGRES_STORE`: habilita persistência local em PostgreSQL
+- `POSTGRES_URL`: string de conexão do PostgreSQL local
+- `POSTGRES_RETENTION_DAYS`: janela de retenção local para snapshots e logs
 - `ENABLE_API_SERVER`: habilita a API HTTP local do agente
 - `API_ADDR`: endereço em que a API escutará, por exemplo `:8080`
 - `API_ALLOWED_ORIGINS`: origens permitidas para CORS, separadas por vírgula ou `*`
-- `SNAPSHOT_HISTORY_LIMIT`: quantidade máxima de snapshots mantidos em memória
+- `SNAPSHOT_HISTORY_LIMIT`: quantidade máxima de snapshots retornados por leitura local e payloads de overview
 - `ENABLE_STDOUT_SENDER`: imprime snapshot no terminal
 - `ENABLE_JSONL_SENDER`: grava snapshot em arquivo local
 - `JSONL_PATH`: caminho do arquivo `.jsonl`
@@ -232,6 +241,12 @@ AGENT_TOKEN=dev-token
 Com o `.env` configurado:
 
 ```bash
+docker compose up -d postgres
+```
+
+Depois:
+
+```bash
 go run ./cmd/agent
 ```
 
@@ -239,7 +254,7 @@ Durante a execução, o agente irá:
 
 - coletar métricas da máquina local
 - montar um snapshot
-- manter o histórico recente em memória
+- persistir o histórico recente localmente em PostgreSQL quando habilitado
 - expor os dados em uma API HTTP local
 - imprimir o snapshot no terminal
 - gravar o snapshot em `./tmp/metrics.jsonl`
@@ -254,6 +269,7 @@ Com o agente rodando em `API_ADDR=:8080`, os endpoints disponíveis são:
 - `GET /api/v1/metrics`
 - `GET /api/v1/metrics/latest`
 - `GET /api/v1/metrics/history?limit=20`
+- `GET /api/v1/metrics/ws` (upgrade para WebSocket em tempo real)
 - `GET /swagger/`
 - `GET /swagger/openapi.json`
 
@@ -315,7 +331,17 @@ Se preferir consumir o contrato diretamente:
 curl http://localhost:8080/swagger/openapi.json
 ```
 
-### 5. Verificar o arquivo local opcional
+### 5. Validar o stream em tempo real
+
+Abra a dashboard ou conecte um cliente WebSocket na rota abaixo:
+
+```text
+ws://localhost:8080/api/v1/metrics/ws
+```
+
+Cada nova coleta envia um payload com `latest`, `history`, `processes`, `logs` e `health`.
+
+### 6. Verificar o arquivo local opcional
 
 ```bash
 tail -f ./tmp/metrics.jsonl

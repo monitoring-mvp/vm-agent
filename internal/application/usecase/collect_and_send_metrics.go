@@ -58,6 +58,17 @@ func (uc *CollectAndSendMetricsUseCase) Execute(ctx context.Context) error {
 		NetworkRxBytes:   usage.NetworkRxBytes,
 		NetworkTxBytes:   usage.NetworkTxBytes,
 		UptimeSeconds:    usage.UptimeSeconds,
+		Processes:        make([]entity.ProcessMetric, 0, len(usage.Processes)),
+	}
+
+	for _, currentProcess := range usage.Processes {
+		snapshot.Processes = append(snapshot.Processes, entity.ProcessMetric{
+			PID:        currentProcess.PID,
+			Name:       currentProcess.Name,
+			CPUPercent: currentProcess.CPUPercent,
+			MemoryMB:   currentProcess.MemoryMB,
+			Status:     currentProcess.Status,
+		})
 	}
 
 	if err := snapshot.Validate(); err != nil {

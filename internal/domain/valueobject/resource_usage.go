@@ -14,4 +14,5 @@ type ResourceUsage struct {
 	NetworkRxBytes   uint64
 	NetworkTxBytes   uint64
 	UptimeSeconds    uint64
+	Processes        []ProcessUsage
 }

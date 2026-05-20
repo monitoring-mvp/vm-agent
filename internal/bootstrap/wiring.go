@@ -21,9 +21,14 @@ import (
 type Application struct {
 	runner    *scheduler.TickerRunner
 	apiServer *httpapi.Server
+	closeFn   func()
 }
 
 func (a *Application) Run(ctx context.Context) error {
+	if a.closeFn != nil {
+		defer a.closeFn()
+	}
+
 	if a.apiServer == nil {
 		return a.runner.Run(ctx)
 	}
@@ -58,20 +63,55 @@ func BuildApplication() (*Application, error) {
 		return nil, err
 	}
 
-	log := logger.NewStdLogger()
+	var log appout.Logger = logger.NewStdLogger()
 	clk := adapterclock.NewSystemClock()
 	col := collector.NewGopsutilCollector("/")
 	hostInfo := host.NewOSHostInfoProvider(cfg.AgentID, cfg.Environment, cfg.AgentVersion)
+	baseLog := log
+
+	var closeFn func()
+	var snapshotRepository appout.MetricSnapshotRepository
+	var logRepository appout.LogEntryRepository
+
+	if cfg.EnablePostgresStore {
+		persistence, err := store.NewPostgresPersistence(cfg.PostgresURL, cfg.PostgresRetentionDays, baseLog)
+		if err != nil {
+			return nil, err
+		}
+
+		snapshotRepository = persistence.Snapshots
+		logRepository = persistence.Logs
+		closeFn = persistence.Close
+	} else {
+		logRepository = store.NewInMemoryLogEntryRepository(maxInt(cfg.SnapshotHistoryLimit, 50))
+	}
+
+	log = logger.NewCapturingLogger(baseLog, logRepository, "vm-agent")
 
 	var senders []appout.MetricSender
 	var apiServer *httpapi.Server
 
-	if cfg.EnableAPIServer {
-		snapshotRepository := store.NewInMemoryMetricSnapshotRepository(cfg.SnapshotHistoryLimit)
+	if cfg.EnableAPIServer && snapshotRepository == nil {
+		snapshotRepository = store.NewInMemoryMetricSnapshotRepository(cfg.SnapshotHistoryLimit)
+	}
+
+	if snapshotRepository != nil {
 		senders = append(senders, sender.NewMemoryMetricSender(snapshotRepository))
+	}
+
+	if cfg.EnableAPIServer {
+		streamHub := httpapi.NewMetricStreamHub(
+			snapshotRepository,
+			logRepository,
+			log,
+			minInt(20, cfg.SnapshotHistoryLimit),
+		)
+		senders = append(senders, sender.NewRealtimeMetricSender(streamHub))
 		apiServer = httpapi.NewServer(
 			cfg.APIAddr,
 			snapshotRepository,
+			logRepository,
+			streamHub,
 			log,
 			cfg.APIAllowedOrigins,
 			minInt(20, cfg.SnapshotHistoryLimit),
@@ -107,6 +147,7 @@ func BuildApplication() (*Application, error) {
 	return &Application{
 		runner:    runner,
 		apiServer: apiServer,
+		closeFn:   closeFn,
 	}, nil
 }
 
@@ -114,5 +155,13 @@ func minInt(a, b int) int {
 	if a < b {
 		return a
 	}
+	return b
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+
 	return b
 }

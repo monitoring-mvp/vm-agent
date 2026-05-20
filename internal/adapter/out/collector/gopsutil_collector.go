@@ -2,6 +2,8 @@ package collector
 
 import (
 	"context"
+	"fmt"
+	"sort"
 	"time"
 
 	"github.com/shirou/gopsutil/v3/cpu"
@@ -10,6 +12,7 @@ import (
 	"github.com/shirou/gopsutil/v3/load"
 	"github.com/shirou/gopsutil/v3/mem"
 	gonet "github.com/shirou/gopsutil/v3/net"
+	goprocess "github.com/shirou/gopsutil/v3/process"
 
 	"github.com/monitoring-mvp/vm-agent/internal/domain/valueobject"
 )
@@ -17,6 +20,8 @@ import (
 type GopsutilCollector struct {
 	rootPath string
 }
+
+const maxTopProcesses = 6
 
 func NewGopsutilCollector(rootPath string) *GopsutilCollector {
 	if rootPath == "" {
@@ -88,5 +93,82 @@ func (c *GopsutilCollector) Collect(ctx context.Context) (valueobject.ResourceUs
 		usage.UptimeSeconds = hInfo.Uptime
 	}
 
+	topProcesses, err := collectTopProcesses(ctx)
+	if err == nil {
+		usage.Processes = topProcesses
+	}
+
 	return usage, nil
+}
+
+type processCandidate struct {
+	process  *goprocess.Process
+	name     string
+	memoryMB float64
+	status   string
+}
+
+func collectTopProcesses(ctx context.Context) ([]valueobject.ProcessUsage, error) {
+	processes, err := goprocess.ProcessesWithContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	candidates := make([]processCandidate, 0, len(processes))
+
+	for _, current := range processes {
+		memoryInfo, err := current.MemoryInfoWithContext(ctx)
+		if err != nil {
+			continue
+		}
+
+		name, err := current.NameWithContext(ctx)
+		if err != nil || name == "" {
+			name = fmt.Sprintf("pid-%d", current.Pid)
+		}
+
+		status := "running"
+		statuses, err := current.StatusWithContext(ctx)
+		if err == nil && len(statuses) > 0 && statuses[0] != "" {
+			status = statuses[0]
+		}
+
+		candidates = append(candidates, processCandidate{
+			process:  current,
+			name:     name,
+			memoryMB: float64(memoryInfo.RSS) / 1024 / 1024,
+			status:   status,
+		})
+	}
+
+	sort.Slice(candidates, func(left, right int) bool {
+		return candidates[left].memoryMB > candidates[right].memoryMB
+	})
+
+	if len(candidates) > maxTopProcesses {
+		candidates = candidates[:maxTopProcesses]
+	}
+
+	topProcesses := make([]valueobject.ProcessUsage, 0, len(candidates))
+
+	for _, candidate := range candidates {
+		cpuPercent, err := candidate.process.CPUPercentWithContext(ctx)
+		if err != nil || cpuPercent < 0 {
+			cpuPercent = 0
+		}
+
+		topProcesses = append(topProcesses, valueobject.ProcessUsage{
+			PID:        int(candidate.process.Pid),
+			Name:       candidate.name,
+			CPUPercent: cpuPercent,
+			MemoryMB:   candidate.memoryMB,
+			Status:     candidate.status,
+		})
+	}
+
+	sort.Slice(topProcesses, func(left, right int) bool {
+		return topProcesses[left].CPUPercent > topProcesses[right].CPUPercent
+	})
+
+	return topProcesses, nil
 }

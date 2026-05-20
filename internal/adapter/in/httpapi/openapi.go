@@ -117,7 +117,7 @@ func buildOpenAPIDocument() map[string]any {
 				"get": map[string]any{
 					"tags":        []string{"metrics"},
 					"summary":     "Get metrics overview",
-					"description": "Returns the latest snapshot plus a recent in-memory history.",
+					"description": "Returns the latest snapshot plus a recent local history.",
 					"parameters":  []map[string]any{limitParameter()},
 					"responses": map[string]any{
 						"200": responseRef("OverviewResponse"),
@@ -140,11 +140,27 @@ func buildOpenAPIDocument() map[string]any {
 				"get": map[string]any{
 					"tags":        []string{"metrics"},
 					"summary":     "Get snapshot history",
-					"description": "Returns a recent in-memory metric history. The history size is limited by SNAPSHOT_HISTORY_LIMIT.",
+					"description": "Returns a recent local metric history. The history size is limited by SNAPSHOT_HISTORY_LIMIT.",
 					"parameters":  []map[string]any{limitParameter()},
 					"responses": map[string]any{
 						"200": responseRef("HistoryResponse"),
 						"400": responseRef("ErrorResponse"),
+					},
+				},
+			},
+			"/api/v1/metrics/ws": map[string]any{
+				"get": map[string]any{
+					"tags":        []string{"metrics"},
+					"summary":     "Upgrade to realtime metric stream",
+					"description": "Upgrades the HTTP connection to WebSocket and pushes the latest metric overview whenever a new snapshot is collected.",
+					"responses": map[string]any{
+						"101": map[string]any{
+							"description": "WebSocket upgrade completed successfully.",
+						},
+						"403": responseRef("ErrorResponse"),
+						"426": map[string]any{
+							"description": "The request did not include the required WebSocket upgrade headers.",
+						},
 					},
 				},
 			},

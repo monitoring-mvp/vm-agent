@@ -16,6 +16,8 @@ import (
 type Server struct {
 	logger              appout.Logger
 	snapshots           appout.MetricSnapshotRepository
+	logs                appout.LogEntryRepository
+	streamHub           *MetricStreamHub
 	server              *http.Server
 	defaultHistoryLimit int
 	maxHistoryLimit     int
@@ -38,9 +40,11 @@ type historyResponse struct {
 }
 
 type overviewResponse struct {
-	Latest  *entity.MetricSnapshot  `json:"latest"`
-	History []entity.MetricSnapshot `json:"history"`
-	Count   int                     `json:"count"`
+	Latest    *entity.MetricSnapshot  `json:"latest"`
+	History   []entity.MetricSnapshot `json:"history"`
+	Processes []entity.ProcessMetric  `json:"processes,omitempty"`
+	Logs      []entity.LogEntry       `json:"logs,omitempty"`
+	Count     int                     `json:"count"`
 }
 
 type errorResponse struct {
@@ -50,6 +54,8 @@ type errorResponse struct {
 func NewServer(
 	addr string,
 	snapshots appout.MetricSnapshotRepository,
+	logs appout.LogEntryRepository,
+	streamHub *MetricStreamHub,
 	logger appout.Logger,
 	allowedOrigins string,
 	defaultHistoryLimit int,
@@ -68,6 +74,8 @@ func NewServer(
 	s := &Server{
 		logger:              logger,
 		snapshots:           snapshots,
+		logs:                logs,
+		streamHub:           streamHub,
 		defaultHistoryLimit: defaultHistoryLimit,
 		maxHistoryLimit:     maxHistoryLimit,
 		allowedOrigins:      make(map[string]struct{}),
@@ -95,6 +103,7 @@ func NewServer(
 	mux.HandleFunc("/api/v1/metrics", s.wrap([]string{http.MethodGet}, s.handleOverview))
 	mux.HandleFunc("/api/v1/metrics/latest", s.wrap([]string{http.MethodGet}, s.handleLatest))
 	mux.HandleFunc("/api/v1/metrics/history", s.wrap([]string{http.MethodGet}, s.handleHistory))
+	mux.HandleFunc("/api/v1/metrics/ws", s.handleMetricStream)
 	mux.HandleFunc("/swagger", s.wrap([]string{http.MethodGet}, s.handleSwaggerRedirect))
 	mux.HandleFunc("/swagger/", s.wrap([]string{http.MethodGet}, s.handleSwaggerUI))
 	mux.HandleFunc("/swagger/openapi.json", s.wrap([]string{http.MethodGet}, s.handleOpenAPI))
@@ -180,6 +189,15 @@ func (s *Server) applyCommonHeaders(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *Server) isOriginAllowed(origin string) bool {
+	if origin == "" || s.allowAllOrigins {
+		return true
+	}
+
+	_, ok := s.allowedOrigins[origin]
+	return ok
+}
+
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, http.StatusOK, healthResponse{
 		Status:     "ok",
@@ -219,16 +237,43 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var latest *entity.MetricSnapshot
+	processes := []entity.ProcessMetric{}
 	if snapshot, ok := s.snapshots.Latest(); ok {
 		latest = &snapshot
+		processes = snapshot.Processes
 	}
 
 	history := s.snapshots.History(limit)
+	logs := []entity.LogEntry{}
+	if s.logs != nil {
+		logs = s.logs.Recent(limit)
+	}
+
 	s.writeJSON(w, http.StatusOK, overviewResponse{
-		Latest:  latest,
-		History: history,
-		Count:   len(history),
+		Latest:    latest,
+		History:   history,
+		Processes: processes,
+		Logs:      logs,
+		Count:     len(history),
 	})
+}
+
+func (s *Server) handleMetricStream(w http.ResponseWriter, r *http.Request) {
+	s.applyCommonHeaders(w, r)
+
+	if r.Method != http.MethodGet {
+		s.writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+
+	if s.streamHub == nil {
+		s.writeError(w, http.StatusServiceUnavailable, "websocket stream is not available")
+		return
+	}
+
+	if err := s.streamHub.HandleConnection(w, r, s.isOriginAllowed); err != nil {
+		s.logger.Error("websocket upgrade failed", "error", err, "remote_addr", r.RemoteAddr)
+	}
 }
 
 func (s *Server) parseLimit(r *http.Request) (int, error) {
